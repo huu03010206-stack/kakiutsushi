@@ -1,0 +1,436 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="書き写し">
+<meta name="theme-color" content="#f6f4ef">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<title>書き写し 100日</title>
+<style>
+  :root { --bg:#f6f4ef; --card:#fff; --ink:#222; --sub:#777; --line:#e3dfd6; --acc:#1f6feb; --rec:#d93025; --cur:#fff4cc; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.55 -apple-system, "Hiragino Sans", sans-serif;
+         padding: env(safe-area-inset-top) 0 calc(150px + env(safe-area-inset-bottom)); }
+  header { display:flex; align-items:center; gap:8px; padding:10px 14px; position:sticky; top:0; background:var(--bg); z-index:5; border-bottom:1px solid var(--line); }
+  header h1 { font-size:17px; margin:0; flex:1; }
+  select, button, input, textarea { font:inherit; }
+  button { border:1px solid var(--line); background:var(--card); border-radius:10px; padding:8px 12px; color:var(--ink); }
+  button.primary { background:var(--acc); color:#fff; border-color:var(--acc); }
+  button.rec { color:var(--rec); }
+  button.rec.on { background:var(--rec); color:#fff; border-color:var(--rec); }
+  button:disabled { opacity:.4; }
+  main { padding: 10px 12px; max-width: 760px; margin: 0 auto; }
+  details { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:10px 12px; margin-bottom:12px; }
+  summary { font-weight:600; }
+  textarea { width:100%; min-height:160px; border:1px solid var(--line); border-radius:8px; padding:8px; font-size:15px; }
+  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin:8px 0; }
+  .hint { color:var(--sub); font-size:13px; }
+  ol#sents { list-style:none; padding:0; margin:0; }
+  ol#sents li { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:10px 12px; margin-bottom:8px; }
+  ol#sents li.cur { background:var(--cur); }
+  .stext { font-size:17px; }
+  .stext .n { color:var(--sub); font-size:13px; margin-right:6px; }
+  .sbtn { display:flex; gap:6px; margin-top:8px; flex-wrap:wrap; align-items:center; }
+  .sbtn button { padding:6px 10px; }
+  .time { color:var(--sub); font-size:12px; font-variant-numeric: tabular-nums; }
+  .edit-only { display:none; }
+  body.editing .edit-only { display:inline-flex; }
+  #bar { position:fixed; left:0; right:0; bottom:0; background:var(--card); border-top:1px solid var(--line);
+         padding:10px 12px calc(10px + env(safe-area-inset-bottom)); z-index:10; }
+  #bar .row { margin:4px 0; justify-content:center; }
+  #status { text-align:center; font-size:13px; color:var(--sub); min-height:1.3em; }
+  #log { font:12px/1.4 ui-monospace, monospace; white-space:pre-wrap; color:var(--sub); max-height:160px; overflow:auto; }
+</style>
+</head>
+<body>
+<header>
+  <h1>書き写し 100日</h1>
+  <label>Day <select id="day"></select></label>
+</header>
+
+<main>
+  <details id="importBox">
+    <summary>取り込み（音声と本文）</summary>
+    <div class="row">
+      <label>音声 <input type="file" id="audioFile" accept="audio/*,.m4a"></label>
+    </div>
+    <div class="hint" id="audioInfo">未取り込み</div>
+    <p class="hint">本文：入力欄を長押し →「テキストをスキャン」で本のページを写すと入ります。手で直してから「文に分ける」。音声が Day 番号やタイトルを読み上げている場合は、その行も本文の頭に入れてください（文末に「.」を付けると、そこで区切れます）。</p>
+    <textarea id="text" placeholder="ここに英文"></textarea>
+    <div class="row">
+      <button class="primary" id="splitBtn">文に分ける</button>
+      <button id="editBtn">区切りを直す</button>
+    </div>
+    <p class="hint">区切りを直す：各文の ◀ ▶ で、その文の始まりを前後の無音に動かします。</p>
+  </details>
+
+  <ol id="sents"></ol>
+
+  <details>
+    <summary>シャドーイングの録音</summary>
+    <p class="hint">イヤホン推奨。全体を流しながら録音します。</p>
+    <div class="row">
+      <button class="rec" id="shadowBtn">● シャドーイング録音</button>
+      <button id="shadowPlay" disabled>▶ 録音を聞く</button>
+      <button id="shadowBoth" disabled>⇄ 原音と同時に</button>
+    </div>
+  </details>
+
+  <details>
+    <summary>動作ログ（試作用）</summary>
+    <div id="log"></div>
+  </details>
+</main>
+
+<div id="bar">
+  <div id="status"></div>
+  <div class="row">
+    <button class="primary" id="playAll">▶ 全体</button>
+    <button id="repeatMode">一文リピート</button>
+    <button id="stopBtn">■ 停止</button>
+  </div>
+  <div class="row">
+    <label>速度 <select id="rate">
+      <option>0.6</option><option>0.75</option><option>0.9</option><option selected>1.0</option><option>1.2</option>
+    </select></label>
+    <label>回数 <select id="reps">
+      <option>1</option><option selected>2</option><option>3</option><option>5</option>
+    </select></label>
+    <label>間 <select id="gap">
+      <option value="0">なし</option><option value="1" selected>文の長さ×1</option><option value="1.5">×1.5</option>
+    </select></label>
+  </div>
+</div>
+
+<audio id="player" playsinline preload="auto"></audio>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const player = $("player");
+const logEl = $("log");
+function log(...a) { const s = a.join(" "); logEl.textContent = s + "\n" + logEl.textContent; console.log(s); }
+function status(s) { $("status").textContent = s || ""; }
+function fmt(t) { return (t ?? 0).toFixed(1) + "s"; }
+
+// ---------- IndexedDB ----------
+const DB = { db: null };
+function openDB() {
+  return new Promise((res, rej) => {
+    const r = indexedDB.open("kakiutsushi", 1);
+    r.onupgradeneeded = () => {
+      const db = r.result;
+      db.createObjectStore("days", { keyPath: "day" });
+      db.createObjectStore("recs", { keyPath: "key" });
+    };
+    r.onsuccess = () => { DB.db = r.result; res(); };
+    r.onerror = () => rej(r.error);
+  });
+}
+function idb(store, mode, fn) {
+  return new Promise((res, rej) => {
+    const tx = DB.db.transaction(store, mode);
+    const req = fn(tx.objectStore(store));
+    tx.oncomplete = () => res(req && req.result);
+    tx.onerror = () => rej(tx.error);
+  });
+}
+const getDay = (d) => idb("days", "readonly", (s) => s.get(d));
+const putDay = (o) => idb("days", "readwrite", (s) => s.put(o));
+const getRec = (k) => idb("recs", "readonly", (s) => s.get(k));
+const putRec = (o) => idb("recs", "readwrite", (s) => s.put(o));
+
+// ---------- 状態 ----------
+const S = { day: 1, rec: null, url: null, sents: [], segs: [], gaps: [], speech: [0, 0], dur: 0, recUrls: {} };
+
+// ---------- 文の分割 ----------
+const ABBR = /\b(Mr|Mrs|Ms|Dr|St|vs|etc|e\.g|i\.e|U\.S)\.$/i;
+function splitSentences(raw) {
+  let t = raw.replace(/-\n(?=[a-z])/g, "").replace(/[\r\n]+/g, " ").replace(/\s+/g, " ").trim();
+  t = t.replace(/[‘’]/g, "'").replace(/[“”]/g, '"');
+  const out = []; let buf = "";
+  const parts = t.split(/(?<=[.!?]["')]?)\s+(?=["'(]?[A-Z0-9])/);
+  for (const p of parts) {
+    buf = buf ? buf + " " + p : p;
+    if (ABBR.test(buf)) continue;
+    out.push(buf); buf = "";
+  }
+  if (buf) out.push(buf);
+  return out.filter((x) => x.trim());
+}
+
+// ---------- 無音の検出 ----------
+async function analyze(blob) {
+  const AC = window.AudioContext || window.webkitAudioContext;
+  const ac = new AC();
+  const buf = await new Promise((res, rej) => {
+    blob.arrayBuffer().then((ab) => ac.decodeAudioData(ab, res, rej));
+  });
+  ac.close && ac.close();
+  const sr = buf.sampleRate, hop = Math.round(sr * 0.02), n = Math.floor(buf.length / hop);
+  const ch = [...Array(buf.numberOfChannels).keys()].map((i) => buf.getChannelData(i));
+  const db = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    let s = 0;
+    for (const c of ch) for (let j = i * hop; j < (i + 1) * hop; j++) s += c[j] * c[j];
+    db[i] = 10 * Math.log10(s / (hop * ch.length) + 1e-12);
+  }
+  const sorted = Array.from(db).sort((a, b) => a - b);
+  const thr = sorted[Math.floor(n * 0.95)] - 35;
+  const gaps = []; let i = 0;
+  while (i < n) {
+    if (db[i] < thr) { let j = i; while (j < n && db[j] < thr) j++;
+      if ((j - i) * 0.02 >= 0.2) gaps.push({ s: i * 0.02, e: j * 0.02 }); i = j; }
+    else i++;
+  }
+  let first = 0, last = n - 1;
+  while (first < n && db[first] < thr) first++;
+  while (last > 0 && db[last] < thr) last--;
+  const speech = [Math.max(0, first * 0.02 - 0.1), Math.min(buf.duration, (last + 1) * 0.02 + 0.15)];
+  const inner = gaps.filter((g) => g.s > speech[0] + 0.15 && g.e < speech[1] - 0.15);
+  log(`解析: ${fmt(buf.duration)} / しきい値 ${thr.toFixed(1)}dB / 文中の無音 ${inner.length} 個`);
+  return { dur: buf.duration, gaps: inner, speech };
+}
+
+// 文の数に合わせて、長い無音から順に区切りを選ぶ。cuts[k] は文 k+1 の始まりに使う無音の番号
+function autoCuts(nSent, gaps) {
+  const k = Math.min(nSent - 1, gaps.length);
+  const idx = gaps.map((g, i) => [g.e - g.s, i]).sort((a, b) => b[0] - a[0]).slice(0, k).map((x) => x[1]).sort((a, b) => a - b);
+  return idx;
+}
+function segsFromCuts(cuts) {
+  const g = S.gaps, segs = [];
+  for (let k = 0; k < S.sents.length; k++) {
+    const st = k === 0 ? S.speech[0] : (cuts[k - 1] != null ? g[cuts[k - 1]].e - 0.08 : null);
+    const en = k === S.sents.length - 1 ? S.speech[1] : (cuts[k] != null ? g[cuts[k]].s + 0.12 : null);
+    segs.push(st == null || en == null ? null : [st, en]);
+  }
+  return segs;
+}
+
+// ---------- 画面 ----------
+function render() {
+  const ol = $("sents"); ol.innerHTML = "";
+  S.sents.forEach((t, k) => {
+    const li = document.createElement("li"); li.id = "s" + k;
+    const sg = S.segs[k];
+    li.innerHTML = `<div class="stext"><span class="n">${k + 1}</span>${t.replace(/</g, "&lt;")}</div>
+      <div class="sbtn">
+        <button data-a="play">▶</button>
+        <button data-a="rec" class="rec">● 録音</button>
+        <button data-a="cmp" ${S.recUrls[k] ? "" : "disabled"}>⇄ 聞き比べ</button>
+        <span class="time">${sg ? fmt(sg[0]) + "–" + fmt(sg[1]) : "区切りなし"}</span>
+        ${k > 0 ? `<span class="edit-only"><button data-a="prev">◀</button><button data-a="next">▶</button></span>` : ""}
+      </div>`;
+    li.querySelectorAll("button").forEach((b) => b.onclick = () => onSent(k, b.dataset.a, b));
+    ol.appendChild(li);
+  });
+  status(S.sents.length ? `${S.sents.length} 文 / 無音の候補 ${S.gaps.length} 個` : "取り込みから始めてください");
+}
+function highlight(k) {
+  document.querySelectorAll("#sents li").forEach((li) => li.classList.toggle("cur", li.id === "s" + k));
+  const el = $("s" + k); if (el) el.scrollIntoView({ block: "center", behavior: "smooth" });
+}
+
+// ---------- 再生 ----------
+let playToken = 0;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+function stopAll() { playToken++; player.pause(); highlight(-1); status(""); }
+function rate() { return parseFloat($("rate").value); }
+function setRate(el) { el.playbackRate = rate(); el.preservesPitch = true; el.webkitPreservesPitch = true; }
+
+// [s,e] を再生して終わりで止める。止められたら false
+async function playRange(s, e, tok) {
+  player.currentTime = s; setRate(player);
+  await player.play();
+  return new Promise((res) => {
+    const tick = () => {
+      if (tok !== playToken) return res(false);
+      if (player.currentTime >= e || player.ended) { player.pause(); return res(true); }
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  });
+}
+async function playSentence(k, reps = 1, pause = 0, tok = ++playToken) {
+  const sg = S.segs[k]; if (!sg) { status("この文は区切りがありません"); return false; }
+  highlight(k);
+  for (let r = 0; r < reps; r++) {
+    status(`文 ${k + 1}  ${r + 1}/${reps}`);
+    if (!(await playRange(sg[0], sg[1], tok))) return false;
+    if (pause) { await sleep(((sg[1] - sg[0]) / rate()) * pause * 1000); if (tok !== playToken) return false; }
+  }
+  return true;
+}
+$("playAll").onclick = async () => {
+  if (!S.url) return status("音声を取り込んでください");
+  const tok = ++playToken; status("全体を再生");
+  player.currentTime = 0; setRate(player); await player.play();
+  const tick = () => {
+    if (tok !== playToken || player.paused) return;
+    const t = player.currentTime, k = S.segs.findIndex((g) => g && t >= g[0] && t < g[1]);
+    if (k >= 0 && !$("s" + k).classList.contains("cur")) highlight(k);
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+};
+$("repeatMode").onclick = async () => {
+  const reps = parseInt($("reps").value), pause = parseFloat($("gap").value);
+  const start = Math.max(0, S.segs.findIndex(Boolean)), tok = ++playToken;
+  for (let k = start; k < S.sents.length; k++) {
+    if (!(await playSentence(k, reps, pause, tok))) return;
+  }
+  stopAll(); status("一文リピート おわり");
+};
+$("stopBtn").onclick = () => { stopAll(); stopRecording(); };
+$("rate").onchange = () => setRate(player);
+
+// ---------- 録音 ----------
+let recState = null; // { mr, stream, chunks, key, btn, onstop }
+function recMime() {
+  for (const m of ["audio/mp4", "audio/webm;codecs=opus", "audio/webm"]) if (window.MediaRecorder && MediaRecorder.isTypeSupported(m)) return m;
+  return "";
+}
+async function startRecording(key, btn, onstop) {
+  if (recState) { stopRecording(); return false; }
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: false } }); }
+  catch (e) { log("マイク不可:", e.name, e.message); status("マイクが使えません（" + e.name + "）"); return false; }
+  const mime = recMime();
+  const mr = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+  const chunks = [];
+  mr.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+  mr.onstop = async () => {
+    stream.getTracks().forEach((t) => t.stop()); // 止めないと iPhone で再生の音量が下がることがある
+    const blob = new Blob(chunks, { type: mr.mimeType || mime || "audio/mp4" });
+    log(`録音: ${key} ${(blob.size / 1024).toFixed(0)}KB ${blob.type}`);
+    await putRec({ key: S.day + ":" + key, blob, ts: Date.now() });
+    if (S.recUrls[key]) URL.revokeObjectURL(S.recUrls[key]);
+    S.recUrls[key] = URL.createObjectURL(blob);
+    btn.classList.remove("on"); btn.textContent = btn.dataset.label;
+    recState = null; onstop && onstop();
+  };
+  mr.start();
+  btn.dataset.label = btn.dataset.label || btn.textContent;
+  btn.classList.add("on"); btn.textContent = "■ 止める";
+  recState = { mr, stream, key, btn };
+  log("録音開始:", key, mr.mimeType || mime);
+  return true;
+}
+function stopRecording() { if (recState && recState.mr.state !== "inactive") recState.mr.stop(); }
+
+async function playUrl(url, tok) {
+  const a = new Audio(url); a.playsInline = true;
+  await a.play();
+  return new Promise((res) => {
+    a.onended = () => res(true);
+    const chk = () => { if (tok !== playToken) { a.pause(); return res(false); } if (!a.ended) setTimeout(chk, 100); };
+    chk();
+  });
+}
+
+async function onSent(k, act, btn) {
+  if (act === "play") { const r = parseInt($("reps").value); await playSentence(k, r, r > 1 ? parseFloat($("gap").value) : 0); stopAll(); }
+  if (act === "rec") {
+    if (recState) return stopRecording();
+    stopAll();
+    const sg = S.segs[k], dur = sg ? (sg[1] - sg[0]) / rate() : 5;
+    const ok = await startRecording(k, btn, () => render());
+    if (ok) { highlight(k); status(`文 ${k + 1} を録音中（自動で止まります）`); setTimeout(() => recState && recState.key === k && stopRecording(), (dur * 2 + 1.5) * 1000); }
+  }
+  if (act === "cmp") {
+    const tok = ++playToken;
+    status(`文 ${k + 1}：原音 → 自分`);
+    if (!(await playSentence(k, 1, 0, tok))) return; await sleep(400);
+    if (tok !== playToken) return;
+    await playUrl(S.recUrls[k], tok); stopAll();
+  }
+  if (act === "prev" || act === "next") moveCut(k, act === "prev" ? -1 : 1);
+}
+
+// 文 k の始まりを、隣の無音へ動かす
+function moveCut(k, d) {
+  const c = S.rec.cuts.slice();
+  const cur = c[k - 1], lo = k >= 2 ? c[k - 2] + 1 : 0, hi = k < c.length ? c[k] - 1 : S.gaps.length - 1;
+  const nv = (cur ?? (d > 0 ? lo - 1 : hi + 1)) + d;
+  if (nv < lo || nv > hi) return status("これ以上動かせません");
+  c[k - 1] = nv; S.rec.cuts = c; S.segs = segsFromCuts(c); save(); render();
+  playSentence(k, 1, 0).then(stopAll);
+}
+
+// ---------- シャドーイング ----------
+$("shadowBtn").onclick = async (ev) => {
+  const btn = ev.currentTarget;
+  if (recState) { stopRecording(); stopAll(); return; }
+  if (!S.url) return status("音声を取り込んでください");
+  const key = "shadow";
+  const ok = await startRecording(key, btn, () => { $("shadowPlay").disabled = $("shadowBoth").disabled = false; });
+  if (!ok) return;
+  const tok = ++playToken; status("シャドーイング中");
+  player.currentTime = 0; setRate(player); await player.play();
+  player.onended = () => { if (tok === playToken && recState && recState.key === key) setTimeout(stopRecording, 800); };
+};
+$("shadowPlay").onclick = async () => { const tok = ++playToken; await playUrl(S.recUrls.shadow, tok); };
+$("shadowBoth").onclick = async () => {
+  const tok = ++playToken; player.currentTime = 0; setRate(player);
+  player.play(); await playUrl(S.recUrls.shadow, tok); player.pause();
+};
+
+// ---------- 取り込みと保存 ----------
+async function save() { S.rec.text = $("text").value; S.rec.updated = Date.now(); await putDay(S.rec); }
+async function loadAudio(blob) {
+  if (S.url) URL.revokeObjectURL(S.url);
+  S.url = URL.createObjectURL(blob); player.src = S.url; player.load();
+  try {
+    const a = await analyze(blob);
+    S.dur = a.dur; S.gaps = a.gaps; S.speech = a.speech;
+    $("audioInfo").textContent = `音声 ${fmt(a.dur)}・無音の候補 ${a.gaps.length} 個`;
+  } catch (e) { log("解析失敗:", e.name, e.message); $("audioInfo").textContent = "音声を読めませんでした"; }
+}
+$("audioFile").onchange = async (e) => {
+  const f = e.target.files[0]; if (!f) return;
+  const m = f.name.match(/Day\s*(\d+)/i); if (m && +m[1] !== S.day) { await openDay(+m[1]); $("day").value = S.day; localStorage.lastDay = S.day; }
+  S.rec.audio = f; S.rec.audioName = f.name; await save();
+  log("音声取り込み:", f.name, (f.size / 1024).toFixed(0) + "KB");
+  await loadAudio(f); resplit(false);
+};
+function resplit(force) {
+  S.sents = splitSentences($("text").value);
+  if (force || !S.rec.cuts || S.rec.cuts.length !== Math.max(0, S.sents.length - 1)) S.rec.cuts = autoCuts(S.sents.length, S.gaps);
+  S.segs = S.gaps.length || S.sents.length === 1 ? segsFromCuts(S.rec.cuts) : S.sents.map(() => null);
+  render();
+}
+$("splitBtn").onclick = async () => { resplit(true); await save(); log(`文に分けた: ${S.sents.length} 文`); };
+$("editBtn").onclick = () => { document.body.classList.toggle("editing"); };
+$("text").onchange = save;
+
+async function openDay(d) {
+  stopAll(); S.day = d;
+  S.rec = (await getDay(d)) || { day: d, text: "", cuts: [] };
+  $("text").value = S.rec.text || "";
+  Object.values(S.recUrls).forEach((u) => URL.revokeObjectURL(u)); S.recUrls = {};
+  S.gaps = []; S.speech = [0, 0];
+  if (S.rec.audio) { await loadAudio(S.rec.audio); } else { player.removeAttribute("src"); S.url = null; $("audioInfo").textContent = "未取り込み"; $("importBox").open = true; }
+  S.sents = splitSentences(S.rec.text || "");
+  for (let k = 0; k < S.sents.length; k++) { const r = await getRec(d + ":" + k); if (r) S.recUrls[k] = URL.createObjectURL(r.blob); }
+  const sh = await getRec(d + ":shadow"); if (sh) S.recUrls.shadow = URL.createObjectURL(sh.blob);
+  $("shadowPlay").disabled = $("shadowBoth").disabled = !S.recUrls.shadow;
+  resplit(false);
+}
+
+(async function init() {
+  for (let d = 1; d <= 100; d++) $("day").add(new Option(d, d));
+  $("day").onchange = () => { localStorage.lastDay = $("day").value; openDay(+$("day").value); };
+  await openDB();
+  const d = +(localStorage.lastDay || 1); $("day").value = d;
+  await openDay(d);
+  log(`起動: standalone=${navigator.standalone === true || matchMedia("(display-mode: standalone)").matches} / secure=${isSecureContext} / MediaRecorder=${!!window.MediaRecorder} ${recMime()}`);
+  if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch((e) => log("SW:", e.message));
+})();
+</script>
+</body>
+</html>
