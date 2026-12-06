@@ -166,12 +166,11 @@ function splitSentences(raw) {
 
 // ---------- 無音の検出 ----------
 async function analyze(blob) {
-  const AC = window.AudioContext || window.webkitAudioContext;
-  const ac = new AC();
+  const OAC = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+  const ac = new OAC(1, 44100, 44100);
   const buf = await new Promise((res, rej) => {
     blob.arrayBuffer().then((ab) => ac.decodeAudioData(ab, res, rej));
   });
-  ac.close && ac.close();
   const sr = buf.sampleRate, hop = Math.round(sr * 0.02), n = Math.floor(buf.length / hop);
   const ch = [...Array(buf.numberOfChannels).keys()].map((i) => buf.getChannelData(i));
   const db = new Float32Array(n);
@@ -244,10 +243,30 @@ function stopAll() { playToken++; player.pause(); highlight(-1); status(""); }
 function rate() { return parseFloat($("rate").value); }
 function setRate(el) { el.playbackRate = rate(); el.preservesPitch = true; el.webkitPreservesPitch = true; }
 
+function ready(el) {
+  if (el.readyState >= 1) return Promise.resolve();
+  return new Promise((res, rej) => {
+    const t = setTimeout(() => rej(new Error("音声の読み込みが終わりません")), 8000);
+    el.addEventListener("loadedmetadata", () => { clearTimeout(t); res(); }, { once: true });
+    el.load();
+  });
+}
+async function startAt(t) {
+  if (!S.url) throw new Error("音声がありません");
+  setRate(player);
+  if (player.readyState >= 1) { player.currentTime = t; await player.play(); return; }
+  // まだ読み込み前：操作の中で先に play を呼び（iPhone はここで許可を判断する）、読めたら位置を合わせる
+  player.muted = true;
+  try { await player.play(); await ready(player); player.currentTime = t; } finally { player.muted = false; }
+}
+function playErr(e) {
+  const m = `再生できません：${e.name || ""} ${e.message || e}（readyState=${player.readyState}, error=${player.error ? player.error.code : "-"}）`;
+  log(m); status(m); return false;
+}
+player.addEventListener("error", () => log("audio error:", player.error && player.error.code, player.error && player.error.message));
 // [s,e] を再生して終わりで止める。止められたら false
 async function playRange(s, e, tok) {
-  player.currentTime = s; setRate(player);
-  await player.play();
+  try { await startAt(s); } catch (e) { return playErr(e); }
   return new Promise((res) => {
     const tick = () => {
       if (tok !== playToken) return res(false);
@@ -270,7 +289,7 @@ async function playSentence(k, reps = 1, pause = 0, tok = ++playToken) {
 $("playAll").onclick = async () => {
   if (!S.url) return status("音声を取り込んでください");
   const tok = ++playToken; status("全体を再生");
-  player.currentTime = 0; setRate(player); await player.play();
+  try { await startAt(0); } catch (e) { return playErr(e); }
   const tick = () => {
     if (tok !== playToken || player.paused) return;
     const t = player.currentTime, k = S.segs.findIndex((g) => g && t >= g[0] && t < g[1]);
@@ -299,6 +318,7 @@ function recMime() {
 async function startRecording(key, btn, onstop) {
   if (recState) { stopRecording(); return false; }
   let stream;
+  if (navigator.audioSession) { try { navigator.audioSession.type = "play-and-record"; } catch (e) {} }
   try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: false } }); }
   catch (e) { log("マイク不可:", e.name, e.message); status("マイクが使えません（" + e.name + "）"); return false; }
   const mime = recMime();
@@ -307,6 +327,7 @@ async function startRecording(key, btn, onstop) {
   mr.ondataavailable = (e) => e.data.size && chunks.push(e.data);
   mr.onstop = async () => {
     stream.getTracks().forEach((t) => t.stop()); // 止めないと iPhone で再生の音量が下がることがある
+    if (navigator.audioSession) { try { navigator.audioSession.type = "playback"; } catch (e) {} }
     const blob = new Blob(chunks, { type: mr.mimeType || mime || "audio/mp4" });
     log(`録音: ${key} ${(blob.size / 1024).toFixed(0)}KB ${blob.type}`);
     await putRec({ key: S.day + ":" + key, blob, ts: Date.now() });
@@ -372,13 +393,14 @@ $("shadowBtn").onclick = async (ev) => {
   const ok = await startRecording(key, btn, () => { $("shadowPlay").disabled = $("shadowBoth").disabled = false; });
   if (!ok) return;
   const tok = ++playToken; status("シャドーイング中");
-  player.currentTime = 0; setRate(player); await player.play();
+  try { await startAt(0); } catch (e) { stopRecording(); return playErr(e); }
   player.onended = () => { if (tok === playToken && recState && recState.key === key) setTimeout(stopRecording, 800); };
 };
 $("shadowPlay").onclick = async () => { const tok = ++playToken; await playUrl(S.recUrls.shadow, tok); };
 $("shadowBoth").onclick = async () => {
-  const tok = ++playToken; player.currentTime = 0; setRate(player);
-  player.play(); await playUrl(S.recUrls.shadow, tok); player.pause();
+  const tok = ++playToken;
+  try { await startAt(0); } catch (e) { return playErr(e); }
+  await playUrl(S.recUrls.shadow, tok); player.pause();
 };
 
 // ---------- 取り込みと保存 ----------
@@ -476,13 +498,14 @@ async function openDay(d) {
   resplit(false);
 }
 
+if (navigator.audioSession) { try { navigator.audioSession.type = "playback"; } catch (e) {} }
 (async function init() {
   for (let d = 1; d <= 100; d++) $("day").add(new Option(d, d));
   $("day").onchange = () => { localStorage.lastDay = $("day").value; openDay(+$("day").value); };
   await openDB(); await markDays();
   const d = +(localStorage.lastDay || 1); $("day").value = d;
   await openDay(d);
-  log(`起動: standalone=${navigator.standalone === true || matchMedia("(display-mode: standalone)").matches} / secure=${isSecureContext} / MediaRecorder=${!!window.MediaRecorder} ${recMime()}`);
+  log(`起動: standalone=${navigator.standalone === true || matchMedia("(display-mode: standalone)").matches} / secure=${isSecureContext} / MediaRecorder=${!!window.MediaRecorder} ${recMime()} / audioSession=${navigator.audioSession ? navigator.audioSession.type : "-"}`);
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch((e) => log("SW:", e.message));
 })();
 </script>
