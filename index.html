@@ -56,9 +56,10 @@
   <details id="importBox">
     <summary>取り込み（音声と本文）</summary>
     <div class="row">
-      <label>音声 <input type="file" id="audioFile" accept="audio/*,.m4a"></label>
+      <label>音声 <input type="file" id="audioFile" accept="audio/*,.m4a,.zip,application/zip" multiple></label>
     </div>
     <div class="hint" id="audioInfo">未取り込み</div>
+    <p class="hint">特典音声の ZIP をそのまま選ぶか、m4a を複数選ぶと、ファイル名の「Day N」の日にまとめて入ります。</p>
     <p class="hint">本文：入力欄を長押し →「テキストをスキャン」で本のページを写すと入ります。手で直してから「文に分ける」。音声が Day 番号やタイトルを読み上げている場合は、その行も本文の頭に入れてください（文末に「.」を付けると、そこで区切れます）。</p>
     <textarea id="text" placeholder="ここに英文"></textarea>
     <div class="row">
@@ -391,13 +392,66 @@ async function loadAudio(blob) {
     $("audioInfo").textContent = `音声 ${fmt(a.dur)}・無音の候補 ${a.gaps.length} 個`;
   } catch (e) { log("解析失敗:", e.name, e.message); $("audioInfo").textContent = "音声を読めませんでした"; }
 }
+// ---------- ZIP（中央ディレクトリを読み、deflate はブラウザの DecompressionStream で戻す） ----------
+async function* zipEntries(file) {
+  const tail = new DataView(await file.slice(Math.max(0, file.size - 65557)).arrayBuffer());
+  let eo = -1;
+  for (let i = tail.byteLength - 22; i >= 0; i--) if (tail.getUint32(i, true) === 0x06054b50) { eo = i; break; }
+  if (eo < 0) throw new Error("ZIP の終わりが見つかりません");
+  const count = tail.getUint16(eo + 10, true), cdSize = tail.getUint32(eo + 12, true), cdOff = tail.getUint32(eo + 16, true);
+  const cd = new DataView(await file.slice(cdOff, cdOff + cdSize).arrayBuffer());
+  const dec = new TextDecoder();
+  for (let i = 0, p = 0; i < count; i++) {
+    const method = cd.getUint16(p + 10, true), csize = cd.getUint32(p + 20, true);
+    const nlen = cd.getUint16(p + 28, true), xlen = cd.getUint16(p + 30, true), clen = cd.getUint16(p + 32, true);
+    const loff = cd.getUint32(p + 42, true);
+    const name = dec.decode(new Uint8Array(cd.buffer, p + 46, nlen));
+    p += 46 + nlen + xlen + clen;
+    yield { name, read: async () => {
+      const lh = new DataView(await file.slice(loff, loff + 30).arrayBuffer());
+      const start = loff + 30 + lh.getUint16(26, true) + lh.getUint16(28, true);
+      const raw = file.slice(start, start + csize);
+      if (method === 0) return raw;
+      if (method !== 8) throw new Error("未対応の圧縮: " + method);
+      return await new Response(raw.stream().pipeThrough(new DecompressionStream("deflate-raw"))).blob();
+    } };
+  }
+}
+const dayOf = (name) => { const b = name.split("/").pop(); if (b.startsWith("._") || name.includes("__MACOSX")) return null; const m = b.match(/Day\s*(\d+)\.(m4a|mp3|aac|wav)$/i); return m && +m[1] >= 1 && +m[1] <= 100 ? +m[1] : null; };
+async function storeAudio(d, blob, name) {
+  const rec = (await getDay(d)) || { day: d, text: "", cuts: [] };
+  rec.audio = new Blob([blob], { type: "audio/mp4" }); rec.audioName = name; rec.updated = Date.now();
+  await putDay(rec);
+}
 $("audioFile").onchange = async (e) => {
-  const f = e.target.files[0]; if (!f) return;
-  const m = f.name.match(/Day\s*(\d+)/i); if (m && +m[1] !== S.day) { await openDay(+m[1]); $("day").value = S.day; localStorage.lastDay = S.day; }
-  S.rec.audio = f; S.rec.audioName = f.name; await save();
-  log("音声取り込み:", f.name, (f.size / 1024).toFixed(0) + "KB");
-  await loadAudio(f); resplit(false);
+  const files = [...e.target.files]; if (!files.length) return;
+  if (navigator.storage && navigator.storage.persist) navigator.storage.persist().then((ok) => log("保存の固定:", ok));
+  stopAll();
+  let n = 0, first = null;
+  const done = (d) => { n++; first = first ?? d; $("audioInfo").textContent = `取り込み中… ${n} 日分`; };
+  try {
+    for (const f of files) {
+      if (/\.zip$/i.test(f.name) || f.type.includes("zip")) {
+        for await (const ent of zipEntries(f)) { const d = dayOf(ent.name); if (d) { await storeAudio(d, await ent.read(), ent.name.split("/").pop()); done(d); } }
+      } else {
+        const d = dayOf(f.name) ?? (files.length === 1 ? S.day : null);
+        if (d) { await storeAudio(d, f, f.name); done(d); } else log("Day 番号が読めないので飛ばした:", f.name);
+      }
+    }
+  } catch (err) { log("取り込み失敗:", err.name, err.message); status("取り込みに失敗しました（" + err.message + "）"); }
+  e.target.value = "";
+  log(`音声取り込み: ${n} 日分`);
+  await markDays();
+  const d = n === 1 ? first : S.day;
+  $("day").value = d; localStorage.lastDay = d; await openDay(d);
+  if (n > 1) $("audioInfo").textContent += `（${n} 日分を取り込みました）`;
 };
+// 音声のある日に ♪ を付ける
+async function markDays() {
+  const all = await idb("days", "readonly", (s) => s.getAll());
+  const has = new Set(all.filter((r) => r.audio).map((r) => r.day));
+  [...$("day").options].forEach((o) => o.text = o.value + (has.has(+o.value) ? " ♪" : ""));
+}
 function resplit(force) {
   S.sents = splitSentences($("text").value);
   if (force || !S.rec.cuts || S.rec.cuts.length !== Math.max(0, S.sents.length - 1)) S.rec.cuts = autoCuts(S.sents.length, S.gaps);
@@ -425,7 +479,7 @@ async function openDay(d) {
 (async function init() {
   for (let d = 1; d <= 100; d++) $("day").add(new Option(d, d));
   $("day").onchange = () => { localStorage.lastDay = $("day").value; openDay(+$("day").value); };
-  await openDB();
+  await openDB(); await markDays();
   const d = +(localStorage.lastDay || 1); $("day").value = d;
   await openDay(d);
   log(`起動: standalone=${navigator.standalone === true || matchMedia("(display-mode: standalone)").matches} / secure=${isSecureContext} / MediaRecorder=${!!window.MediaRecorder} ${recMime()}`);
